@@ -29,9 +29,7 @@ extern int g_argc;
 extern char **g_argv;
 extern char **g_envp;
 
-bool csoloader_load(struct csoloader *lib, const char *lib_path) {
-  struct loaded_dep dep_info = { 0 };
-  void *map_start = linker_load_library_manually(lib_path, &dep_info);
+static bool csoloader_finish_load(struct csoloader *lib, void *map_start, struct loaded_dep *dep_info, const char *lib_path) {
   if (!map_start) {
     LOGE("Failed to load library: %s", lib_path);
 
@@ -42,8 +40,8 @@ bool csoloader_load(struct csoloader *lib, const char *lib_path) {
   if (!elf_image) {
     LOGE("Failed to create ELF image for %s", lib_path);
 
-    if (dep_info.map_size > 0)
-      munmap(map_start, dep_info.map_size);
+    if (dep_info->map_size > 0)
+      munmap(map_start, dep_info->map_size);
 
     return false;
   }
@@ -52,13 +50,13 @@ bool csoloader_load(struct csoloader *lib, const char *lib_path) {
     LOGE("Failed to initialize linker for %s", lib_path);
 
     csoloader_elf_destroy(elf_image);
-    if (dep_info.map_size > 0)
-      munmap(map_start, dep_info.map_size);
+    if (dep_info->map_size > 0)
+      munmap(map_start, dep_info->map_size);
 
     return false;
   }
 
-  lib->linker.main_map_size = dep_info.map_size;
+  lib->linker.main_map_size = dep_info->map_size;
 
   if (!linker_link(&lib->linker)) {
     LOGE("Linker failed to link %s", lib_path);
@@ -79,6 +77,20 @@ bool csoloader_load(struct csoloader *lib, const char *lib_path) {
   }
 
   return true;
+}
+
+bool csoloader_load(struct csoloader *lib, const char *lib_path) {
+  struct loaded_dep dep_info = { 0 };
+  void *map_start = linker_load_library_manually(lib_path, &dep_info);
+
+  return csoloader_finish_load(lib, map_start, &dep_info, lib_path);
+}
+
+bool csoloader_load_fd(struct csoloader *lib, int fd, const char *lib_path) {
+  struct loaded_dep dep_info = { 0 };
+  void *map_start = linker_load_library_from_fd(fd, lib_path, &dep_info);
+
+  return csoloader_finish_load(lib, map_start, &dep_info, lib_path);
 }
 
 bool csoloader_unload(struct csoloader *lib) {

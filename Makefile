@@ -25,7 +25,7 @@ else
 endif
 
 CFLAGS_BASE = -std=c99 -DANDROID -fPIC -Wno-int-conversion           \
-	          -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Iinclude
+	          -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Iinclude -MMD -MP
 
 CFLAGS_debug = $(CFLAGS_BASE) -g -O0 -DCSOLOADER_DEBUG
 CFLAGS_release = $(CFLAGS_BASE) -O3 -flto
@@ -66,6 +66,8 @@ $(out)/%.o: src/%.c
 $(LIB): $(OBJS)
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
+
+-include $(OBJS:.o=.d)
 
 clean:
 	rm -rf build
