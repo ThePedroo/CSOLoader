@@ -33,6 +33,11 @@ struct loaded_dep {
   size_t map_size;
 };
 
+struct atexit_got_slot {
+  ElfW(Addr) *slot;
+  ElfW(Addr) original;
+};
+
 struct linker {
   /* INFO: DO NOT change this 2 members from order. Keep consistent with loaded_dep structure */
   struct csoloader_elf *img;
@@ -43,9 +48,15 @@ struct linker {
 
   size_t main_map_size;
   bool is_linked;
+
+  struct atexit_got_slot *atexit_slots;
+  size_t atexit_slots_count;
+  size_t atexit_slots_cap;
 };
 
 void *linker_load_library_manually(const char *lib_path, struct loaded_dep *dep_info);
+
+void *linker_load_library_from_fd(int fd, const char *lib_path, struct loaded_dep *dep_info);
 
 bool linker_init(struct linker *linker, struct csoloader_elf *img);
 
