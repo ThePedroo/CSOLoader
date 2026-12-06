@@ -106,10 +106,6 @@
   #define ELF_ST_BIND PW_SELECT(ELF32_ST_BIND, ELF64_ST_BIND)
 #endif
 
-#ifndef ALIGN_UP
-  #define ALIGN_UP(x, a)  ( ((x) + ((a) - 1)) & ~((a) - 1) )
-#endif
-
 #ifndef ALIGN_DOWN
   #define ALIGN_DOWN(x, a)  ( (x) & ~((a) - 1) )
 #endif
@@ -178,57 +174,6 @@ static inline uintptr_t _page_start(uintptr_t addr) {
 static inline uintptr_t _page_end(uintptr_t addr) {
   return ALIGN_DOWN(addr + system_page_size - 1, system_page_size);
 }
-
-#ifdef __LP64__
-  /* INFO: Reserve size bytes in the highest free place below the stack, so we never take a
-             place the system would later use, which would create a gap, a detection.
-
-           An address given to mmap without MAP_FIXED is only a hint, so we accept only our
-             own, stepping it down one mapping at a time until it is taken, meaning it is free.
-  */
-  static void *_linker_reserve_high(size_t size) {
-    struct rlimit stack_limit;
-    if (getrlimit(RLIMIT_STACK, &stack_limit) == -1 || stack_limit.rlim_cur == RLIM_INFINITY)
-      return MAP_FAILED;
-
-    char here;
-    uintptr_t hint = _page_start((uintptr_t)&here) - (uintptr_t)stack_limit.rlim_cur;
-
-    /* INFO: The address of a local stands at or above our stack pointer, and our stack can
-               never reach below its own limit: The kernel keeps stack_guard_gap, the gap it
-               enforces between the expanding stack (and other mappings). The default is 256 pages.
-
-       SOURCES:
-        - https://github.com/torvalds/linux/blob/14a5c975b1382225e283c867bb6d173cf90233cc/mm/mmap.c#L955
-    */
-    size_t stack_guard_gap = (size_t)getpagesize() * 256;
-
-    size_t map_size = _page_end(size);
-    hint -= stack_guard_gap + map_size;
-
-    /* INFO: To avoid reading /proc/self/maps, which causes detections, and still be able
-               to get a high address, we utilize mmap to probe.
-
-             We start off at a high address, and then we ask the kernel to allocate a VMA there.
-               If the kernel allocates somewhere different from where we wanted (hint), then
-               it is occupied, so we try a bit lower address next, until it gives a VMA
-               exactly where we want. */
-    uintptr_t lowest = 0;
-    while (hint > lowest) {
-      void *base = mmap((void *)hint, map_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      if (base == MAP_FAILED) return base;
-
-      if ((uintptr_t)base == hint) return base;
-
-      if (!lowest) lowest = (uintptr_t)base;
-      munmap(base, map_size);
-
-      hint -= map_size;
-    }
-
-    return MAP_FAILED;
-  }
-#endif
 
 /* INFO: Internal functions START */
 
@@ -705,17 +650,9 @@ void *linker_load_library_manually(const char *lib_path, struct loaded_dep *out)
     return NULL;
   }
 
-  #ifdef __LP64__
-    void *base = _linker_reserve_high(out->map_size);
-  #else
-    void *base = mmap(NULL, out->map_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  #endif
+  void *base = csoloader_reserve_high(out->map_size, PROT_NONE);
   if (base == MAP_FAILED) {
-    #ifdef __LP64__
-      LOGE("Failed to reserve high address space for %s: %s", lib_path, strerror(errno));
-    #else
-      LOGE("Failed to reserve address space for %s: %s", lib_path, strerror(errno));
-    #endif
+    LOGE("Failed to reserve address space for %s: %s", lib_path, strerror(errno));
 
     close(fd);
 

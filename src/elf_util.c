@@ -10,6 +10,8 @@
 #include <string.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/auxv.h>
 #include <errno.h>
 
@@ -141,11 +143,79 @@ static size_t calculate_valid_symtabs_amount(struct csoloader_elf *img) {
   return count;
 }
 
+#ifndef ALIGN_DOWN
+  #define ALIGN_DOWN(x, a)  ( (x) & ~((a) - 1) )
+#endif
+
+static inline uintptr_t _page_start(uintptr_t addr, size_t page_size) {
+  return ALIGN_DOWN(addr, page_size);
+}
+
+static inline uintptr_t _page_end(uintptr_t addr, size_t page_size) {
+  return ALIGN_DOWN(addr + page_size - 1, page_size);
+}
+
+/* INFO: Reserve size bytes in the highest free place below the stack, so we never take a
+           place the system would later use, which would create a gap, a detection.
+
+         An address given to mmap without MAP_FIXED is only a hint, so we accept only our
+           own, stepping it down one mapping at a time until it is taken, meaning it is free.
+*/
+void *csoloader_reserve_high(size_t size, int prot) {
+  size_t page_size = (size_t)getpagesize();
+  size_t map_size = _page_end(size, page_size);
+  if (map_size == 0) return MAP_FAILED;
+
+  #ifndef __LP64__
+    return mmap(NULL, map_size, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  #else
+    struct rlimit stack_limit;
+    if (getrlimit(RLIMIT_STACK, &stack_limit) == -1 || stack_limit.rlim_cur == RLIM_INFINITY)
+      return MAP_FAILED;
+
+    char here;
+    uintptr_t hint = _page_start((uintptr_t)&here, page_size) - (uintptr_t)stack_limit.rlim_cur;
+
+    /* INFO: The address of a local stands at or above our stack pointer, and our stack can
+               never reach below its own limit: The kernel keeps stack_guard_gap, the gap it
+               enforces between the expanding stack (and other mappings). The default is 256 pages.
+
+        SOURCES:
+        - https://github.com/torvalds/linux/blob/14a5c975b1382225e283c867bb6d173cf90233cc/mm/mmap.c#L955
+    */
+    size_t stack_guard_gap = page_size * 256;
+
+    hint -= stack_guard_gap + map_size;
+
+    /* INFO: To avoid reading /proc/self/maps, which causes detections, and still be able
+                to get a high address, we utilize mmap to probe.
+
+             We start off at a high address, and then we ask the kernel to allocate a VMA there.
+               If the kernel allocates somewhere different from where we wanted (hint), then
+               it is occupied, so we try a bit lower address next, until it gives a VMA
+               exactly where we want. */
+    uintptr_t lowest = 0;
+    while (hint > lowest) {
+      void *base = mmap((void *)hint, map_size, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (base == MAP_FAILED) return base;
+
+      if ((uintptr_t)base == hint) return base;
+
+      if (!lowest) lowest = (uintptr_t)base;
+      munmap(base, map_size);
+
+      hint -= map_size;
+    }
+
+    return MAP_FAILED;
+  #endif
+}
+
 void csoloader_elf_destroy(struct csoloader_elf *img) {
   if (!img) return;
 
   if (img->symtabs_) {
-    free(img->symtabs_);
+    munmap(img->symtabs_, img->symtabs_count_ * sizeof(ElfW(Sym *)));
     img->symtabs_ = NULL;
   }
 
@@ -155,7 +225,7 @@ void csoloader_elf_destroy(struct csoloader_elf *img) {
   }
 
   if (img->header) {
-    free(img->header);
+    munmap(img->header, img->size);
     img->header = NULL;
   }
 
@@ -228,9 +298,11 @@ struct csoloader_elf *csoloader_elf_create(const char *elf, void *base) {
     return NULL;
   }
 
-  img->header = (ElfW(Ehdr) *)malloc(img->size);
-  if (!img->header) {
-    LOGE("Failed to allocate %zu bytes for %s", img->size, img->elf);
+  img->header = (ElfW(Ehdr) *)csoloader_reserve_high(img->size, PROT_READ | PROT_WRITE);
+  if (img->header == MAP_FAILED) {
+    LOGE("Failed to mmap %zu bytes for %s", img->size, img->elf);
+
+    img->header = NULL;
 
     close(fd);
     csoloader_elf_destroy(img);
@@ -645,9 +717,11 @@ static bool load_symtabs(struct csoloader_elf *img) {
     return false;
   }
 
-  img->symtabs_ = calloc(img->symtabs_count_, sizeof(ElfW(Sym *)));
-  if (!img->symtabs_) {
-    LOGE("Failed to allocate memory for symtabs array");
+  img->symtabs_ = (ElfW(Sym) **)csoloader_reserve_high(img->symtabs_count_ * sizeof(ElfW(Sym *)), PROT_READ | PROT_WRITE);
+  if (img->symtabs_ == MAP_FAILED) {
+    LOGE("Failed to mmap memory for symtabs array");
+
+    img->symtabs_ = NULL;
 
     return false;
   }

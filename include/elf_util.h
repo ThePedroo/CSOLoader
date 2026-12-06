@@ -91,6 +91,8 @@ struct sym_info {
   ElfW(Addr) address;
 };
 
+void *csoloader_reserve_high(size_t size, int prot);
+
 void csoloader_elf_destroy(struct csoloader_elf *img);
 
 struct csoloader_elf *csoloader_elf_create(const char *elf, void *base);
