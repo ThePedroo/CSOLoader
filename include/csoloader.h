@@ -17,6 +17,9 @@ struct csoloader {
 /* INFO: Load a library to memory and link it */
 bool csoloader_load(struct csoloader *lib, const char *lib_path);
 
+/* INFO: Load a library from an already-open file descriptor and link it */
+bool csoloader_load_fd(struct csoloader *lib, int fd, const char *lib_path);
+
 /* INFO: Unload the library and free all related resources */
 bool csoloader_unload(struct csoloader *lib);
 
